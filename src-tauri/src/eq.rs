@@ -24,7 +24,7 @@ use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::CloseHandle,
-        Media::Audio::*,
+        Media::Audio::{Endpoints::IAudioEndpointVolume, *},
         System::{
             Com::{
                 CoCreateInstance, CoInitializeEx, IAgileObject, IAgileObject_Impl, StructuredStorage::PROPVARIANT, BLOB,
@@ -43,6 +43,8 @@ const SILENT_HINTS: [&str; 4] = ["dummy", "null", "virtual", "cable"];
 
 pub struct Eq {
     running: Mutex<Option<Running>>,
+    /// The silent output we muted (device id, whether it was already muted), to restore later.
+    muted: Mutex<Option<(String, bool)>>,
     gains: Arc<Mutex<[f32; 10]>>,
     dirty: Arc<AtomicBool>,
 }
@@ -54,55 +56,114 @@ struct Running {
 
 impl Default for Eq {
     fn default() -> Self {
-        Self { running: Mutex::new(None), gains: Arc::new(Mutex::new([0.0; 10])), dirty: Arc::new(AtomicBool::new(true)) }
+        Self { running: Mutex::new(None), muted: Mutex::new(None), gains: Arc::new(Mutex::new([0.0; 10])), dirty: Arc::new(AtomicBool::new(true)) }
     }
 }
 
 #[derive(Serialize)]
 pub struct EqStatus {
     available: bool,
+    /// The output the EQ will use (chosen one, or the automatic pick).
     output: Option<String>,
+    /// Every active output except the main speakers, for the "Silent output" menu.
+    outputs: Vec<String>,
 }
 
 // ---------------------------------------------------------------- commands
 
+/// `preferred`: the output the user chose in the EQ panel (None = automatic).
 #[tauri::command]
-pub async fn eq_status() -> EqStatus {
-    let output = tauri::async_runtime::spawn_blocking(silent_output).await.ok().flatten();
-    EqStatus { available: output.is_some(), output }
+pub async fn eq_status(preferred: Option<String>) -> EqStatus {
+    let (outputs, output) = tauri::async_runtime::spawn_blocking(move || {
+        let outputs = other_outputs();
+        let output = pick_output(&outputs, preferred.as_deref());
+        (outputs, output)
+    })
+    .await
+    .unwrap_or_default();
+    EqStatus { available: output.is_some(), output, outputs }
 }
 
 /// Start the engine. Returns the name of the silent output Spotify's player should use.
 #[tauri::command]
-pub async fn eq_start(eq: State<'_, Eq>, gains: Vec<f32>) -> Result<String, String> {
+pub async fn eq_start(eq: State<'_, Eq>, gains: Vec<f32>, preferred: Option<String>) -> Result<String, String> {
     set_gains(&eq, &gains);
-    let output = tauri::async_runtime::spawn_blocking(silent_output)
+    let output = tauri::async_runtime::spawn_blocking(move || pick_output(&other_outputs(), preferred.as_deref()))
         .await
         .ok()
         .flatten()
-        .ok_or("No silent audio output found. The equalizer needs one, such as Voicemod's \"Dummy Output\".")?;
+        .ok_or("No silent audio output found. Pick one under \"Silent output\" in the EQ panel, or turn on one like Voicemod's \"Dummy Output\".")?;
     let browser = webview_browser_pid().ok_or("Couldn't find XSTIFY's player process.")?;
 
-    let mut running = eq.running.lock().unwrap();
-    if running.is_none() {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel();
-        let (g, d, s) = (eq.gains.clone(), eq.dirty.clone(), stop.clone());
-        let thread = thread::Builder::new()
-            .name("xstify-eq".into())
-            .spawn(move || {
-                if let Err(e) = engine(browser, g, d, s, &tx) {
-                    let _ = tx.send(Err(e.to_string()));
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => *running = Some(Running { stop, thread }),
-            Ok(Err(e)) => return Err(format!("Equalizer failed to start: {e}")),
-            Err(_) => return Err("Equalizer failed to start (timed out).".into()),
+    // (In its own block so the lock is released before the `.await` below.)
+    {
+        let mut running = eq.running.lock().unwrap();
+        if running.is_none() {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = mpsc::channel();
+            let (g, d, s) = (eq.gains.clone(), eq.dirty.clone(), stop.clone());
+            let thread = thread::Builder::new()
+                .name("xstify-eq".into())
+                .spawn(move || {
+                    if let Err(e) = engine(browser, g, d, s, &tx) {
+                        let _ = tx.send(Err(e.to_string()));
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Ok(())) => *running = Some(Running { stop, thread }),
+                Ok(Err(e)) => return Err(format!("Equalizer failed to start: {e}")),
+                Err(_) => return Err("Equalizer failed to start (timed out).".into()),
+            }
         }
     }
+
+    // Mute the silent output itself, so nothing is heard from it even if it's a real device
+    // (e.g. a monitor). Capturing XSTIFY's audio is unaffected by the device mute (tested).
+    let already = eq.muted.lock().unwrap().is_some();
+    if !already {
+        let name = output.clone();
+        let saved = tauri::async_runtime::spawn_blocking(move || mute_output(&name)).await.ok().flatten();
+        *eq.muted.lock().unwrap() = saved;
+    }
     Ok(output)
+}
+
+/// Mute the output called `name`. Returns (device id, was it already muted) for restoring.
+fn mute_output(name: &str) -> Option<(String, bool)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let list = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+        for i in 0..list.GetCount().ok()? {
+            let Ok(dev) = list.Item(i) else { continue };
+            let Ok(store) = dev.OpenPropertyStore(STGM_READ) else { continue };
+            let Ok(n) = store.GetValue(&PKEY_Device_FriendlyName) else { continue };
+            if n.to_string() != name {
+                continue;
+            }
+            let id = dev.GetId().ok()?.to_string().ok()?;
+            let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).ok()?;
+            let was = vol.GetMute().ok()?.as_bool();
+            vol.SetMute(true, std::ptr::null()).ok()?;
+            return Some((id, was));
+        }
+        None
+    }
+}
+
+/// Put the silent output's mute back the way it was before the EQ started.
+pub fn restore_mute(eq: &Eq) {
+    let Some((id, was)) = eq.muted.lock().unwrap().take() else { return };
+    let _ = std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return };
+        let Ok(dev) = en.GetDevice(&windows::core::HSTRING::from(id.as_str())) else { return };
+        if let Ok(vol) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+            let _ = vol.SetMute(was, std::ptr::null());
+        }
+    })
+    .join();
 }
 
 #[tauri::command]
@@ -116,6 +177,7 @@ pub fn eq_stop(eq: State<'_, Eq>) {
         r.stop.store(true, Ordering::SeqCst);
         let _ = r.thread.join();
     }
+    restore_mute(&eq);
 }
 
 fn set_gains(eq: &Eq, gains: &[f32]) {
@@ -128,15 +190,15 @@ fn set_gains(eq: &Eq, gains: &[f32]) {
 
 // ---------------------------------------------------------------- devices & processes
 
-/// Friendly name of an active output that's meant to be silent (and isn't the default).
-fn silent_output() -> Option<String> {
+/// Names of all active outputs except the default (the speakers the user listens on).
+fn other_outputs() -> Vec<String> {
+    let mut out = Vec::new();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return out };
         let default_id = en.GetDefaultAudioEndpoint(eRender, eConsole).and_then(|d| d.GetId()).ok().map(|p| p.to_string().unwrap_or_default());
-        let list = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
-        let mut best: Option<(usize, String)> = None;
-        for i in 0..list.GetCount().ok()? {
+        let Ok(list) = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return out };
+        for i in 0..list.GetCount().unwrap_or(0) {
             let Ok(dev) = list.Item(i) else { continue };
             let id = dev.GetId().ok().map(|p| p.to_string().unwrap_or_default());
             if id.is_some() && id == default_id {
@@ -144,20 +206,60 @@ fn silent_output() -> Option<String> {
             }
             let Ok(store) = dev.OpenPropertyStore(STGM_READ) else { continue };
             let Ok(name) = store.GetValue(&PKEY_Device_FriendlyName) else { continue };
-            let name = name.to_string();
-            let lower = name.to_lowercase();
-            if let Some(rank) = SILENT_HINTS.iter().position(|h| lower.contains(h)) {
-                if best.as_ref().is_none_or(|(r, _)| rank < *r) {
-                    best = Some((rank, name));
-                }
-            }
+            out.push(name.to_string());
         }
-        best.map(|(_, n)| n)
     }
+    out
 }
 
-/// The WebView2 browser process started by XSTIFY (its children render the audio).
+/// The user's chosen output if it's available, otherwise the first one whose name
+/// suggests it's silent (dummy/null/virtual/cable).
+fn pick_output(outputs: &[String], preferred: Option<&str>) -> Option<String> {
+    if let Some(p) = preferred.filter(|p| !p.is_empty()) {
+        if let Some(found) = outputs.iter().find(|o| o.as_str() == p) {
+            return Some(found.clone());
+        }
+    }
+    let rank = |hints: &[&str], n: &str| hints.iter().position(|h| n.to_lowercase().contains(h));
+    // 1st choice: virtual outputs made to be silent (dummy/null/virtual/cable).
+    let virtual_out = outputs
+        .iter()
+        .filter_map(|n| rank(&SILENT_HINTS, n).map(|r| (r, n)))
+        .min_by_key(|(r, _)| *r)
+        .map(|(_, n)| n.clone());
+    // 2nd choice: a monitor's audio (HDMI/DisplayPort), which is usually silent when the
+    // monitor has no speakers. Real speaker/headphone outputs are never picked automatically.
+    virtual_out.or_else(|| {
+        outputs
+            .iter()
+            .filter(|n| !n.to_lowercase().contains("speaker") && !n.to_lowercase().contains("headphone"))
+            .filter_map(|n| rank(&DISPLAY_HINTS, n).map(|r| (r, n)))
+            .min_by_key(|(r, _)| *r)
+            .map(|(_, n)| n.clone())
+    })
+}
+
+/// Words that identify a monitor's audio output (graphics-card HDMI/DisplayPort audio).
+const DISPLAY_HINTS: [&str; 6] = [
+    "hdmi",
+    "displayport",
+    "display audio",
+    "amd high definition audio",
+    "nvidia high definition audio",
+    "intel(r) display",
+];
+
+/// WebView2's browser process ID, reported by WebView2 itself at startup (see lib.rs).
+pub static BROWSER_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The WebView2 browser process used by XSTIFY (its children render the audio).
+/// Prefers the ID WebView2 reported; falls back to finding a child of this process
+/// (WebView2 can reuse a browser process left over from a previous run, which isn't our child).
 fn webview_browser_pid() -> Option<u32> {
+    let reported = BROWSER_PID.load(Ordering::SeqCst);
+    if reported != 0 {
+        return Some(reported);
+    }
     let me = std::process::id();
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;

@@ -15,7 +15,8 @@ Built with [Tauri](https://tauri.app) (Rust + system WebView2) and Svelte. The r
 - Player bar with play/pause, previous/next, seek and volume
 - Shows the current song in Windows' media controls, so media keys, the volume flyout and Stream Deck "now playing" plugins work
 - Themes: pick any main color and accent color, or choose a preset (Settings)
-- Built-in 10-band equalizer with presets and an on/off switch. It only affects XSTIFY. It needs a silent audio output on your PC, such as Voicemod's "Dummy Output" (see [How the equalizer works](#how-the-equalizer-works))
+- **Lyrics behind the song list** (Settings → Lyrics): the current song's lyrics scroll large and faded behind the main area, with the current line highlighted. Lyrics come from [LRCLIB](https://lrclib.net), a free community lyrics database, so some songs don't have any
+- Built-in 10-band equalizer with presets and an on/off switch. It only affects XSTIFY. It needs a second audio output besides your speakers, such as a monitor's audio or Voicemod's "Dummy Output" (see [How the equalizer works](#how-the-equalizer-works))
 - Built-in updates: when a new version is released, an **Update** button appears in the sidebar and installs it over the old version
 - **Free or Premium**: choose your account type the first time XSTIFY opens (changeable in Settings). Premium plays music inside XSTIFY. Free opens Spotify songs in Spotify's official web player (with Spotify's ads) while search, your library, Local Files, themes and extensions stay in XSTIFY
 - **Extensions (experimental)**: run many Spicetify extensions through XSTIFY's own compatibility layer (Settings → Extensions). Simple extensions work. Ones that depend on the official Spotify app's private services or layout don't. Only add extensions you trust
@@ -53,10 +54,10 @@ npm run tauri build    # optimized build and installer
 
 Spotify's audio is DRM-protected inside its player frame, so apps can't process it directly. When the EQ is on:
 
-1. Spotify's player inside XSTIFY sends its audio to a **silent output** (an output nobody listens to, such as Voicemod's "Dummy Output"), so the unprocessed sound isn't heard.
+1. Spotify's player inside XSTIFY sends its audio to a **second output**: Voicemod's "Dummy Output" or a similar virtual output if you have one, otherwise a monitor's HDMI/DisplayPort audio. You can also choose it under **Silent output** in the EQ panel. XSTIFY **mutes that output** while the EQ is on, so the unprocessed sound isn't heard.
 2. XSTIFY captures that audio using Windows' per-app capture, runs it through a 10-band equalizer, and plays it on your speakers.
 
-Audio is processed in memory only and is never saved. If your PC has no silent output, the EQ explains this and stays off. Normal playback isn't affected.
+When you turn the EQ off or close XSTIFY, the output's mute setting is restored. Audio is processed in memory only and is never saved. If your PC has no second output, the EQ explains this and stays off. Normal playback isn't affected.
 
 To choose an audio output, the browser engine requires **microphone permission** for the frame asking. XSTIFY grants it only to Spotify's player (`https://sdk.scdn.co`). The microphone is opened for an instant to list outputs, then closed. XSTIFY never records.
 

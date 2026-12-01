@@ -31,6 +31,14 @@ function load(): number[] {
   return [...PRESETS.Flat];
 }
 
+function read(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 function store(key: string, value: string) {
   try {
     localStorage.setItem(key, value);
@@ -59,9 +67,15 @@ function routePlayer(label: string): Promise<void> {
   });
 }
 
+const OUTPUT_KEY = "eqOutput";
+
 class Equalizer {
   available = $state(true); // assume yes until checked
   output = $state<string | null>(null);
+  /** Outputs the user can pick as the silent one (everything except the main speakers). */
+  outputs = $state<string[]>([]);
+  /** The user's chosen silent output; "" = pick automatically. */
+  preferred = $state(read(OUTPUT_KEY) ?? "");
   enabled = $state(false);
   busy = $state(false);
   gains = $state<number[]>(load());
@@ -74,10 +88,24 @@ class Equalizer {
 
   async refresh() {
     try {
-      const s = await invoke<{ available: boolean; output: string | null }>("eq_status");
+      const s = await invoke<{ available: boolean; output: string | null; outputs: string[] }>("eq_status", {
+        preferred: this.preferred || null,
+      });
       this.available = s.available;
       this.output = s.output;
+      this.outputs = s.outputs;
     } catch {}
+  }
+
+  /** Choose the silent output ("" = automatic). Restarts the EQ if it's on. */
+  async setPreferred(name: string) {
+    this.preferred = name;
+    store(OUTPUT_KEY, name);
+    if (this.enabled) {
+      await this.setEnabled(false, true);
+      await this.setEnabled(true);
+    }
+    await this.refresh();
   }
 
   /** Turn the EQ back on at startup if it was on last time. */
@@ -92,7 +120,7 @@ class Equalizer {
     this.busy = true;
     try {
       if (on) {
-        const output = await invoke<string>("eq_start", { gains: this.gains });
+        const output = await invoke<string>("eq_start", { gains: this.gains, preferred: this.preferred || null });
         try {
           await routePlayer(output);
           await player.setLocalOutput(output); // Local Files too
@@ -104,6 +132,7 @@ class Equalizer {
         }
         this.output = output;
         this.enabled = true;
+        if (!quiet) toast.show(`Equalizer on. "${output}" is muted while it's on, and unmuted when you turn it off.`);
       } else {
         await routePlayer("").catch(() => {}); // back to normal speakers
         await player.setLocalOutput("").catch(() => {});

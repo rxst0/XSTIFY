@@ -6,6 +6,7 @@
   import { ext, type ExtInfo } from "../spicetify.svelte";
   import { toast } from "../state.svelte";
   import { plan, type Plan } from "../plan.svelte";
+  import { lyrics } from "../lyrics.svelte";
 
   let theme = $state<Theme>(loadTheme());
   let version = $state("");
@@ -85,6 +86,18 @@
   </div>
 
   <button class="ghost" onclick={() => set(DEFAULT_THEME)}>Reset to default</button>
+</section>
+
+<section>
+  <h2>Lyrics</h2>
+  <button class="opt" role="switch" aria-checked={lyrics.enabled} onclick={() => lyrics.setEnabled(!lyrics.enabled)}>
+    <span>Lyrics behind the song list</span>
+    <span class="switch" class:on={lyrics.enabled}><span></span></span>
+  </button>
+  <p class="hint small">
+    Shows the current song's lyrics, large and faded, scrolling behind the main area. Lyrics come from
+    <b>LRCLIB</b>, a free community lyrics database; some songs don't have any. In Free mode, they show for Local Files.
+  </p>
 </section>
 
 <section>
@@ -192,6 +205,7 @@
   .opt { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--surface-2); border-radius: 8px; padding: 10px 14px; text-align: left; }
   .opt:hover { background: var(--surface-3); }
   .chev { color: var(--accent); font-size: 18px; }
+  .small { font-size: 12px; margin-top: 8px; }
   .switch { width: 32px; height: 18px; border-radius: 999px; background: var(--surface-3); position: relative; flex: none; display: inline-block; }
   .switch > span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--text); transition: transform 0.15s; }
   .switch.on { background: var(--accent); }

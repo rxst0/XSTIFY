@@ -2,6 +2,7 @@ mod auth;
 mod eq;
 mod ext;
 mod local;
+mod lyrics;
 mod media;
 
 use serde::Serialize;
@@ -157,6 +158,11 @@ fn allow_player_mic(window: &tauri::WebviewWindow) {
     };
     let _ = window.with_webview(|wv| unsafe {
         let Ok(core) = wv.controller().CoreWebView2() else { return };
+        // Remember WebView2's browser process: the EQ captures audio from its process tree.
+        let mut pid = 0u32;
+        if core.BrowserProcessId(&mut pid).is_ok() {
+            eq::BROWSER_PID.store(pid, std::sync::atomic::Ordering::SeqCst);
+        }
         let mut token = Default::default();
         let _ = core.add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(|_, args| {
@@ -236,8 +242,16 @@ pub fn run() {
             media::media_track, media::media_state,
             eq::eq_status, eq::eq_start, eq::eq_gains, eq::eq_stop,
             local::local_list, local::local_add, local::local_remove,
-            ext::ext_list, ext::ext_add, ext::ext_remove, ext::ext_set_enabled, ext::ext_code
+            ext::ext_list, ext::ext_add, ext::ext_remove, ext::ext_set_enabled, ext::ext_code,
+            lyrics::lyrics_get
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running XSTIFY");
+        .build(tauri::generate_context!())
+        .expect("error while building XSTIFY")
+        .run(|app, event| {
+            // Unmute the EQ's silent output (e.g. the monitor) when XSTIFY closes.
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                eq::restore_mute(&app.state::<eq::Eq>());
+            }
+        });
 }

@@ -38,12 +38,27 @@
       <button class:active={eq.preset === name} onclick={() => eq.applyPreset(name)}>{name}</button>
     {/each}
   </div>
+  <label class="output">
+    <span>Silent output</span>
+    <select value={eq.preferred} disabled={eq.busy} onchange={(e) => eq.setPreferred(e.currentTarget.value)}>
+      <option value="">Automatic{eq.output && !eq.preferred ? ` (${eq.output})` : ""}</option>
+      {#each eq.outputs as o}<option value={o}>{o}</option>{/each}
+      {#if eq.preferred && !eq.outputs.includes(eq.preferred)}
+        <option value={eq.preferred}>{eq.preferred} (not connected)</option>
+      {/if}
+    </select>
+  </label>
+
   {#if !eq.available}
     <p class="warn">
-      The equalizer needs a silent audio output to work (for example Voicemod's "Dummy Output"). None was found on this PC.
+      No silent output is available. Pick one above (an output you don't listen to, such as a monitor without speakers),
+      or turn on one like Voicemod's "Dummy Output".
     </p>
   {:else}
-    <p class="note">Double-click a slider to reset it. Only affects XSTIFY.</p>
+    <p class="note">
+      While the EQ is on, the original sound goes to this output and XSTIFY mutes it, so you only hear the equalized
+      version. Its mute setting is restored when you turn the EQ off. Double-click a slider to reset it.
+    </p>
   {/if}
 </div>
 
@@ -80,6 +95,9 @@
   .presets button { font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 999px; background: var(--surface-3); }
   .presets button:hover { filter: brightness(1.15); }
   .presets button.active { background: var(--accent); color: var(--on-accent); }
-  .note { color: var(--muted); font-size: 11px; margin: 12px 0 0; }
+  .note { color: var(--muted); font-size: 11px; margin: 12px 0 0; line-height: 1.4; }
+  .output { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 12px; font-weight: 600; }
+  .output select { flex: 1; min-width: 0; background: var(--surface-3); color: var(--text); border: 0; border-radius: 6px; padding: 6px 8px; font: inherit; font-weight: 500; }
+  .output select:focus { outline: 2px solid var(--accent); }
   .warn { color: var(--text); font-size: 12px; margin: 12px 0 0; line-height: 1.4; }
 </style>

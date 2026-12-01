@@ -8,6 +8,8 @@
   import { eq } from "$lib/eq.svelte";
   import { loadExtensions } from "$lib/spicetify.svelte";
   import ExtOverlays from "$lib/ExtOverlays.svelte";
+  import LyricsBackdrop from "$lib/LyricsBackdrop.svelte";
+  import { lyrics } from "$lib/lyrics.svelte";
   import Login from "$lib/Login.svelte";
   import Sidebar from "$lib/Sidebar.svelte";
   import PlayerBar from "$lib/PlayerBar.svelte";
@@ -64,6 +66,7 @@
       else await player.init();
       eq.restore();
       loadExtensions(); // Spicetify-compatible extensions (Settings → Extensions)
+      lyrics.start(); // lyrics behind the main area (Settings → Lyrics)
       phase = "ready";
     } catch (e) {
       error = errMsg(e);
@@ -107,6 +110,9 @@
 {:else}
   <div class="app">
     <Sidebar />
+    <div class="stage">
+    <!-- Lyrics scroll behind the main area when enabled in Settings -->
+    <LyricsBackdrop />
     <main bind:this={main}>
       {#if nav.stack.length > 1}
         <button class="back" title="Back (Alt+←)" onclick={() => nav.back()}><Icon name="back" /></button>
@@ -127,6 +133,7 @@
         <LocalFiles />
       {/if}
     </main>
+    </div>
     <div class="bar"><PlayerBar /></div>
   </div>
 {/if}
@@ -138,7 +145,8 @@
 <style>
   .splash { height: 100%; display: grid; place-items: center; font-weight: 800; letter-spacing: 0.2em; color: var(--accent); }
   .app { height: 100%; display: grid; grid-template-columns: 260px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 8px; padding: 8px 8px 0; }
-  main { background: var(--surface); border-radius: 10px; overflow-y: auto; padding: 16px 24px 32px; position: relative; }
+  .stage { position: relative; background: var(--surface); border-radius: 10px; overflow: hidden; min-height: 0; }
+  main { position: relative; z-index: 1; height: 100%; overflow-y: auto; padding: 16px 24px 32px; }
   .bar { grid-column: 1 / -1; }
   .back { width: 32px; height: 32px; border-radius: 50%; background: var(--bg); color: var(--accent); display: grid; place-items: center; margin-bottom: 12px; }
   .back:hover { background: color-mix(in srgb, var(--accent) 18%, var(--bg)); }
